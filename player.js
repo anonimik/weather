@@ -1,7 +1,9 @@
 (function () {
     'use strict';
-    if (window.pirate_player_ready) return;
-    window.pirate_player_ready = true;
+
+    // Защита от повторной инициализации
+    if (window.openstyle_player_ready) return;
+    window.openstyle_player_ready = true;
 
     // === 1. Загрузка HLS.js (если ещё нет) ===
     function ensureHls(callback) {
@@ -16,46 +18,86 @@
     }
 
     // === 2. Компонент плеера ===
-    function PiratePlayer(object) {
-        var html = $('<div class="pirate-player" style="position:fixed;inset:0;background:#000;z-index:9999;"></div>');
-        var video = $('<video style="width:100%;height:100%;" playsinline></video>');
-        var overlay = $('<div class="pirate-overlay" style="position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;pointer-events:none;"></div>');
-        var topBar = $('<div style="padding:20px;background:linear-gradient(#000,transparent);color:#fff;font-size:1.2em;"></div>');
-        var bottomBar = $('<div style="padding:20px;background:linear-gradient(transparent,#000);display:flex;gap:20px;pointer-events:auto;"></div>');
-        var btnPlay = $('<div class="selector" style="padding:10px 20px;background:#e50914;border-radius:6px;color:#fff;cursor:pointer;">▶ Пауза</div>');
-        var btnBack = $('<div class="selector" style="padding:10px 20px;background:#333;border-radius:6px;color:#fff;cursor:pointer;">← Назад</div>');
+    function OpenStylePlayer(object) {
+        // CSS-стили для интерфейса
+        if (!document.getElementById('openstyle-player-css')) {
+            var style = document.createElement('style');
+            style.id = 'openstyle-player-css';
+            style.innerHTML = `
+                .openstyle-wrapper { position: fixed; inset: 0; background: #000; z-index: 9999; display: flex; flex-direction: column; }
+                .openstyle-top-bar { padding: 15px 20px; background: #0f0f0f; display: flex; gap: 10px; z-index: 10; }
+                .openstyle-select { 
+                    background: #1a1a1a; color: #fff; border: 1px solid #333; 
+                    padding: 8px 12px; border-radius: 4px; font-size: 14px; outline: none; cursor: pointer;
+                    appearance: none; -webkit-appearance: none;
+                    background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23FFFFFF%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E");
+                    background-repeat: no-repeat;
+                    background-position: right 10px top 50%;
+                    background-size: 10px auto;
+                    padding-right: 30px;
+                }
+                .openstyle-select:focus { border-color: #0078d7; }
+                .openstyle-video-container { position: relative; flex: 1; display: flex; justify-content: center; align-items: center; }
+                .openstyle-video-container video { width: 100%; height: 100%; outline: none; }
+                
+                /* Синяя кнопка Play по центру */
+                .openstyle-center-btn {
+                    position: absolute; width: 70px; height: 70px; background: #0099ff; 
+                    border-radius: 50%; display: flex; justify-content: center; align-items: center;
+                    cursor: pointer; transition: opacity 0.2s; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+                }
+                .openstyle-center-btn:hover { background: #0088e6; transform: scale(1.05); }
+                .openstyle-center-btn svg { width: 36px; height: 36px; fill: #fff; margin-left: 6px; }
+                .openstyle-center-btn.hidden { opacity: 0; pointer-events: none; }
+            `;
+            document.head.appendChild(style);
+        }
+
+        // HTML-структура
+        var html = $('<div class="openstyle-wrapper"></div>');
+        var topBar = $('<div class="openstyle-top-bar"></div>');
+        
+        // Заглушки для селектов (сюда можно подставить реальные данные из object)
+        var selectSeason = $('<select class="openstyle-select"><option>Сезон 1</option><option>Сезон 2</option></select>');
+        var selectEpisode = $('<select class="openstyle-select"><option>Серия 1</option><option>Серия 2</option></select>');
+        var selectVoice = $('<select class="openstyle-select"><option>Не требуется</option><option>Дубляж</option></select>');
+        
+        var videoContainer = $('<div class="openstyle-video-container"></div>');
+        // Включаем стандартные контролы
+        var video = $('<video controls playsinline></video>'); 
+        
+        // Синяя кнопка по центру
+        var centerPlayBtn = $(`
+            <div class="openstyle-center-btn">
+                <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+            </div>
+        `);
+
+        topBar.append(selectSeason, selectEpisode, selectVoice);
+        videoContainer.append(video, centerPlayBtn);
+        html.append(topBar, videoContainer);
+
         var hls = null;
         var inited = false;
-        var timeHandler = null;
-        var hash = object.movie ? object.movie.id : object.title;
 
         this.create = function () {
             inited = true;
-            topBar.text(object.title || 'Воспроизведение');
-            bottomBar.append(btnPlay, btnBack);
-            overlay.append(topBar, bottomBar);
-            html.append(video, overlay);
             return this.render();
         };
 
         this.start = function () {
-            // Регистрируем контроллер для пульта
-            Lampa.Controller.add('pirate_player', {
-                toggle: function () {
-                    Lampa.Controller.collectionSet(html);
-                    Lampa.Controller.collectionFocus(btnPlay[0], html);
-                },
-                left: function () { Lampa.Navigator.move('left'); },
-                right: function () { Lampa.Navigator.move('right'); },
-                up: function () {},
-                down: function () {},
-                back: function () { Lampa.Activity.back(); }
-            });
-            Lampa.Controller.toggle('pirate_player');
+            // Отключаем управление пультом Lampa, чтобы не было конфликтов с нативными контролами
+            Lampa.Controller.toggle('content'); 
 
-            // Кнопки
-            btnPlay.on('hover:enter', function () { togglePlay(); });
-            btnBack.on('hover:enter', function () { Lampa.Activity.back(); });
+            // Клик по большой кнопке Play
+            centerPlayBtn.on('click', function() {
+                video[0].play();
+            });
+
+            // Скрываем/показываем кнопку при паузе/воспроизведении
+            video.on('play', function() { centerPlayBtn.addClass('hidden'); });
+            video.on('pause', function() { centerPlayBtn.removeClass('hidden'); });
+            video.on('ended', function() { centerPlayBtn.removeClass('hidden'); });
 
             // Запуск потока
             var url = object.url_stream || object.url;
@@ -80,9 +122,6 @@
                 } else {
                     videoEl.src = url;
                 }
-                videoEl.play().catch(function () {
-                    updatePlayBtn(false);
-                });
             }
 
             if (url.indexOf('.m3u8') !== -1) {
@@ -90,61 +129,45 @@
             } else {
                 startPlayback();
             }
-
-            // Прогресс
-            timeHandler = function () {
-                if (!inited) return;
-                if (videoEl.duration && hash) {
-                    var percent = (videoEl.currentTime / videoEl.duration) * 100;
-                    Lampa.Timeline.update({
-                        hash: Lampa.Utils.hash(hash),
-                        percent: Math.round(percent),
-                        time: Math.round(videoEl.currentTime),
-                        duration: Math.round(videoEl.duration)
-                    });
-                }
-            };
-            video.on('timeupdate', timeHandler);
         };
 
         this.stop = function () {};
 
         this.destroy = function () {
             inited = false;
-            video.off('timeupdate', timeHandler);
-            if (hls) { hls.destroy(); hls = null; }
-            video[0].pause();
-            video[0].removeAttribute('src');
-            video[0].load();
+            if (hls) { 
+                hls.destroy(); 
+                hls = null; 
+            }
+            if (video[0]) {
+                video[0].pause();
+                video[0].removeAttribute('src');
+                video[0].load();
+            }
             html.remove();
         };
 
         this.render = function () { return html; };
-
-        function togglePlay() {
-            var v = video[0];
-            if (v.paused) { v.play(); updatePlayBtn(true); }
-            else { v.pause(); updatePlayBtn(false); }
-        }
-
-        function updatePlayBtn(isPlaying) {
-            btnPlay.text(isPlaying ? '⏸ Пауза' : '▶ Играть');
-        }
     }
 
-    // === 3. Инициализация ===
+    // === 3. Инициализация плагина ===
     function init() {
-        if (!Lampa.Component.get('pirate_player')) {
-            Lampa.Component.add('pirate_player', PiratePlayer);
+        // Регистрируем наш компонент под новым именем
+        if (!Lampa.Component.get('openstyle_player')) {
+            Lampa.Component.add('openstyle_player', OpenStylePlayer);
         }
 
+        // Перехватываем запуск стандартного плеера
         Lampa.Player.listener.follow('create', function (data) {
             if (data.data && data.data.url) {
+                // Отменяем запуск стандартного плеера Lampa
                 data.abort();
+                
+                // Открываем наш компонент
                 Lampa.Activity.push({
                     url: '',
-                    title: data.data.title || 'Плеер',
-                    component: 'pirate_player',
+                    title: data.data.title || 'Open-Style',
+                    component: 'openstyle_player',
                     url_stream: data.data.url,
                     movie: data.data.movie
                 });
@@ -152,8 +175,12 @@
         });
     }
 
-    if (window.appready) init();
-    else Lampa.Listener.follow('app', function (e) {
-        if (e.type === 'ready') init();
-    });
+    // Ждём полной загрузки Lampa
+    if (window.appready) {
+        init();
+    } else {
+        Lampa.Listener.follow('app', function (e) {
+            if (e.type === 'ready') init();
+        });
+    }
 })();
