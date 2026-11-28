@@ -1,43 +1,57 @@
 (function () {
     'use strict';
 
-    // Защита от повторной инициализации
     if (window.openstyle_player_ready) return;
     window.openstyle_player_ready = true;
 
     // === 1. Загрузка HLS.js ===
     function initHlsLibrary() {
-        if (window.Hls) return; // Уже загружено
+        if (window.Hls) return;
         var script = document.createElement('script');
         script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.4.10/dist/hls.min.js';
         script.async = true;
         document.head.appendChild(script);
     }
-    initHlsLibrary(); // Запускаем сразу при инициализации плагина
+    initHlsLibrary();
 
     // === 2. Компонент плеера ===
     function OpenStylePlayer(object) {
-        // CSS-стили
+        var originalData = object.original_data;
+
         if (!document.getElementById('openstyle-player-css')) {
             var style = document.createElement('style');
             style.id = 'openstyle-player-css';
             style.innerHTML = `
-                .openstyle-wrapper { position: fixed; inset: 0; background: #000; z-index: 9999; display: flex; flex-direction: column; }
-                .openstyle-video-container { position: relative; flex: 1; display: flex; justify-content: center; align-items: center; width: 100%; height: 100%; }
-                .openstyle-video-container video { width: 100%; height: 100%; outline: none; }
+                .openstyle-wrapper { position: fixed; inset: 0; background: #000; z-index: 9999; display: flex; flex-direction: column; overflow: hidden; }
+                .openstyle-video-container { position: relative; flex: 1; display: flex; justify-content: center; align-items: center; width: 100%; height: 100%; background: #000; }
+                .openstyle-video-container video { width: 100%; height: 100%; object-fit: contain; outline: none; }
                 
-                .openstyle-center-btn {
-                    position: absolute; width: 70px; height: 70px; background: #0099ff; 
-                    border-radius: 50%; display: flex; justify-content: center; align-items: center;
-                    cursor: pointer; transition: opacity 0.2s; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
-                }
-                .openstyle-center-btn:hover { background: #0088e6; transform: scale(1.05); }
+                /* Панель управления */
+                .openstyle-ui { position: absolute; bottom: 0; left: 0; right: 0; padding: 60px 20px 20px; background: linear-gradient(transparent, rgba(0,0,0,0.95)); display: flex; align-items: center; gap: 15px; opacity: 0; transition: opacity 0.3s; z-index: 10; }
+                .openstyle-wrapper.ui-active .openstyle-ui { opacity: 1; }
+                
+                .openstyle-btn { background: none; border: none; color: #fff; font-size: 20px; cursor: pointer; padding: 10px; display: flex; align-items: center; justify-content: center; outline: none; border-radius: 5px; }
+                .openstyle-btn:focus { background: rgba(255,255,255,0.2); }
+                .openstyle-btn svg { width: 24px; height: 24px; fill: #fff; }
+                
+                .openstyle-progress { flex: 1; height: 6px; background: rgba(255,255,255,0.3); border-radius: 3px; position: relative; cursor: pointer; }
+                .openstyle-progress-fill { height: 100%; background: #0099ff; border-radius: 3px; width: 0%; position: absolute; top: 0; left: 0; }
+                .openstyle-time { color: #fff; font-size: 14px; font-family: monospace; }
+                
+                .openstyle-center-btn { position: absolute; width: 70px; height: 70px; background: rgba(0, 153, 255, 0.9); border-radius: 50%; display: flex; justify-content: center; align-items: center; cursor: pointer; transition: opacity 0.2s; box-shadow: 0 4px 15px rgba(0,0,0,0.5); z-index: 5; }
                 .openstyle-center-btn svg { width: 36px; height: 36px; fill: #fff; margin-left: 6px; }
                 .openstyle-center-btn.hidden { opacity: 0; pointer-events: none; }
                 
-                /* Экран загрузки */
-                .openstyle-loading { position: absolute; color: #fff; font-size: 18px; display: none; }
-                .openstyle-loading.active { display: block; }
+                .openstyle-loading { position: absolute; color: #fff; font-size: 18px; z-index: 5; text-shadow: 1px 1px 2px #000; }
+                
+                /* Адаптивность для смартфонов */
+                @media (max-width: 768px) {
+                    .openstyle-ui { padding: 20px 10px; gap: 10px; }
+                    .openstyle-btn svg { width: 20px; height: 20px; }
+                    .openstyle-time { display: none; }
+                    .openstyle-center-btn { width: 50px; height: 50px; }
+                    .openstyle-center-btn svg { width: 26px; height: 26px; }
+                }
             `;
             document.head.appendChild(style);
         }
@@ -45,19 +59,35 @@
         var html = $('<div class="openstyle-wrapper"></div>');
         var videoContainer = $('<div class="openstyle-video-container"></div>');
         var loadingText = $('<div class="openstyle-loading">Загрузка потока...</div>');
-        var video = $('<video controls playsinline></video>'); 
         
-        var centerPlayBtn = $(`
-            <div class="openstyle-center-btn">
-                <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-            </div>
-        `);
+        var video = $('<video playsinline></video>'); 
+        
+        var centerPlayBtn = $('<div class="openstyle-center-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>');
 
-        videoContainer.append(video, centerPlayBtn, loadingText);
+        var ui = $('<div class="openstyle-ui"></div>');
+        var btnPlay = $('<button class="openstyle-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>');
+        var timeText = $('<div class="openstyle-time">00:00 / 00:00</div>');
+        var progressBar = $('<div class="openstyle-progress"><div class="openstyle-progress-fill"></div></div>');
+        var btnFullscreen = $('<button class="openstyle-btn"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>');
+        var btnBack = $('<button class="openstyle-btn">Выход</button>');
+
+        ui.append(btnPlay, timeText, progressBar, btnFullscreen, btnBack);
+        videoContainer.append(video, centerPlayBtn, loadingText, ui);
         html.append(videoContainer);
 
         var hls = null;
         var inited = false;
+        var uiTimeout = null;
+
+        function formatTime(seconds) {
+            if (isNaN(seconds)) return "00:00";
+            var h = Math.floor(seconds / 3600);
+            var m = Math.floor((seconds % 3600) / 60);
+            var s = Math.floor(seconds % 60);
+            var timeStr = (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+            if (h > 0) timeStr = h + ":" + timeStr;
+            return timeStr;
+        }
 
         this.create = function () {
             inited = true;
@@ -65,92 +95,157 @@
         };
 
         this.start = function () {
-            Lampa.Controller.toggle('content'); 
+            Lampa.Controller.add('openstyle_player_ui', {
+                back: function () { Lampa.Activity.back(); },
+                left: function () {
+                    var cur = Lampa.Controller.current();
+                    if (cur === btnPlay[0]) Lampa.Controller.collectionFocus(btnBack[0], html);
+                    else if (cur === progressBar[0]) Lampa.Controller.collectionFocus(btnPlay[0], html);
+                    else if (cur === btnFullscreen[0]) Lampa.Controller.collectionFocus(progressBar[0], html);
+                    else if (cur === btnBack[0]) Lampa.Controller.collectionFocus(btnFullscreen[0], html);
+                },
+                right: function () {
+                    var cur = Lampa.Controller.current();
+                    if (cur === btnPlay[0]) Lampa.Controller.collectionFocus(progressBar[0], html);
+                    else if (cur === progressBar[0]) Lampa.Controller.collectionFocus(btnFullscreen[0], html);
+                    else if (cur === btnFullscreen[0]) Lampa.Controller.collectionFocus(btnBack[0], html);
+                    else if (cur === btnBack[0]) Lampa.Controller.collectionFocus(btnPlay[0], html);
+                }
+            });
+            Lampa.Controller.toggle('openstyle_player_ui');
+            Lampa.Controller.collectionSet(html);
+            Lampa.Controller.collectionFocus(btnPlay[0], html);
 
-            // Логика кнопки Play
-            centerPlayBtn.on('click', function() {
-                video[0].play().catch(function(e){ console.log('Play error:', e); });
+            function showUI() {
+                html.addClass('ui-active');
+                clearTimeout(uiTimeout);
+                uiTimeout = setTimeout(function() {
+                    html.removeClass('ui-active');
+                }, 3000);
+            }
+
+            function togglePlay() {
+                if (video[0].paused) video[0].play(); 
+                else video[0].pause();
+                showUI();
+            }
+
+            function updatePlayBtn() {
+                if (video[0].paused) {
+                    btnPlay.html('<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>');
+                    centerPlayBtn.removeClass('hidden');
+                } else {
+                    btnPlay.html('<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>');
+                    centerPlayBtn.addClass('hidden');
+                }
+            }
+
+            btnPlay.on('hover:enter click', togglePlay);
+            centerPlayBtn.on('click', togglePlay);
+            
+            video.on('play', function() { updatePlayBtn(); showUI(); });
+            video.on('pause', function() { updatePlayBtn(); showUI(); });
+            video.on('ended', function() { updatePlayBtn(); showUI(); });
+
+            video.on('timeupdate', function() {
+                if (video[0].duration) {
+                    var percent = (video[0].currentTime / video[0].duration) * 100;
+                    progressBar.find('.openstyle-progress-fill').css('width', percent + '%');
+                    timeText.text(formatTime(video[0].currentTime) + ' / ' + formatTime(video[0].duration));
+                    
+                    if (originalData.movie) {
+                        Lampa.Timeline.update({
+                            hash: Lampa.Utils.hash(originalData.movie.original_name || originalData.movie.title),
+                            percent: Math.round(percent),
+                            time: Math.round(video[0].currentTime),
+                            duration: Math.round(video[0].duration)
+                        });
+                    }
+                }
             });
 
-            video.on('play', function() { centerPlayBtn.addClass('hidden'); });
-            video.on('pause', function() { centerPlayBtn.removeClass('hidden'); });
-            video.on('ended', function() { centerPlayBtn.removeClass('hidden'); });
+            progressBar.on('click', function(e) {
+                var rect = this.getBoundingClientRect();
+                var percent = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                if (video[0].duration) video[0].currentTime = percent * video[0].duration;
+                showUI();
+            });
 
+            btnFullscreen.on('hover:enter click', function() {
+                var doc = document.documentElement;
+                if (!document.fullscreenElement) {
+                    if (doc.requestFullscreen) doc.requestFullscreen();
+                    else if (doc.webkitRequestFullscreen) doc.webkitRequestFullscreen();
+                } else {
+                    if (document.exitFullscreen) document.exitFullscreen();
+                }
+                showUI();
+            });
+
+            btnBack.on('hover:enter click', function() {
+                Lampa.Activity.back();
+            });
+
+            html.on('mousemove', showUI);
+
+            // --- Запуск потока ---
             var url = object.url_stream || object.url;
             if (!url) return;
-
             var videoEl = video[0];
 
-            // Функция запуска воспроизведения
-            function startPlayback() {
-                loadingText.addClass('active');
+            function fallbackToLampa() {
+                Lampa.Noty.show('Поток не поддерживается. Переключение на встроенный плеер...', { style: 'info' });
+                setTimeout(function() {
+                    Lampa.Activity.back();
+                    setTimeout(function() { Lampa.Player.play(originalData); }, 300);
+                }, 1000);
+            }
 
+            function startPlayback() {
+                loadingText.show();
                 if (url.indexOf('.m3u8') !== -1) {
                     if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-                        // Нативная поддержка (Safari, iOS)
                         videoEl.src = url;
-                        videoEl.addEventListener('loadedmetadata', function() { loadingText.removeClass('active'); });
+                        videoEl.addEventListener('loadedmetadata', function() { loadingText.hide(); });
+                        videoEl.play().catch(function(){});
                     } else if (window.Hls && Hls.isSupported()) {
-                        // Использование HLS.js
                         if (hls) hls.destroy();
-                        
                         hls = new Hls({
-                            // Иногда помогает при ошибках CORS
-                            xhrSetup: function (xhr, url) {
-                                xhr.withCredentials = false; 
+                            maxBufferLength: 30,
+                            xhrSetup: function (xhr) {
+                                xhr.setRequestHeader('Referer', originalData.url || 'https://google.com/');
+                                xhr.setRequestHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
                             }
                         });
-                        
                         hls.loadSource(url);
                         hls.attachMedia(videoEl);
-
                         hls.on(Hls.Events.MANIFEST_PARSED, function () {
-                            loadingText.removeClass('active');
-                            console.log('HLS манифест успешно загружен');
-                            videoEl.play().catch(function(e) {
-                                console.log('Autoplay blocked:', e);
-                            });
+                            loadingText.hide();
+                            videoEl.play().catch(function(e) { console.log('Autoplay blocked', e); });
                         });
-
                         hls.on(Hls.Events.ERROR, function (event, data) {
                             if (data.fatal) {
-                                loadingText.removeClass('active');
-                                switch (data.type) {
-                                    case Hls.ErrorTypes.NETWORK_ERROR:
-                                        console.error('HLS Network error:', data);
-                                        Lampa.Noty.show('Ошибка сети HLS. Проверьте соединение.', { style: 'error' });
-                                        hls.startLoad();
-                                        break;
-                                    case Hls.ErrorTypes.MEDIA_ERROR:
-                                        console.error('HLS Media error:', data);
-                                        Lampa.Noty.show('Ошибка медиа HLS.', { style: 'error' });
-                                        hls.recoverMediaError();
-                                        break;
-                                    default:
-                                        console.error('HLS Fatal error:', data);
-                                        Lampa.Noty.show('Критическая ошибка HLS', { style: 'error' });
-                                        hls.destroy();
-                                        break;
+                                console.error('HLS Fatal Error:', data);
+                                loadingText.hide();
+                                hls.destroy();
+                                if (data.type === Hls.ErrorTypes.NETWORK_ERROR || data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                                    fallbackToLampa();
                                 }
                             }
                         });
                     } else {
-                        Lampa.Noty.show('Ваш браузер не поддерживает HLS', { style: 'error' });
+                        fallbackToLampa();
                     }
                 } else {
-                    // Обычный MP4
                     videoEl.src = url;
-                    videoEl.addEventListener('loadedmetadata', function() { loadingText.removeClass('active'); });
+                    videoEl.addEventListener('loadedmetadata', function() { loadingText.hide(); });
+                    videoEl.play().catch(function(){});
                 }
             }
 
-            // Если библиотека Hls еще не загрузилась (медленный интернет), ждем её
             if (url.indexOf('.m3u8') !== -1 && !window.Hls && !videoEl.canPlayType('application/vnd.apple.mpegurl')) {
                 var checkHls = setInterval(function() {
-                    if (window.Hls) {
-                        clearInterval(checkHls);
-                        startPlayback();
-                    }
+                    if (window.Hls) { clearInterval(checkHls); startPlayback(); }
                 }, 200);
             } else {
                 startPlayback();
@@ -161,10 +256,7 @@
 
         this.destroy = function () {
             inited = false;
-            if (hls) { 
-                hls.destroy(); 
-                hls = null; 
-            }
+            if (hls) { hls.destroy(); hls = null; }
             if (video[0]) {
                 video[0].pause();
                 video[0].removeAttribute('src');
@@ -190,7 +282,7 @@
                     title: data.data.title || 'Open-Style',
                     component: 'openstyle_player',
                     url_stream: data.data.url,
-                    movie: data.data.movie
+                    original_data: data.data
                 });
             }
         });
