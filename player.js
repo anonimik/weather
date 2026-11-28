@@ -26,7 +26,6 @@
                 .openstyle-video-container { position: relative; flex: 1; display: flex; justify-content: center; align-items: center; width: 100%; height: 100%; background: #000; }
                 .openstyle-video-container video { width: 100%; height: 100%; object-fit: contain; outline: none; }
                 
-                /* Панель управления */
                 .openstyle-ui { position: absolute; bottom: 0; left: 0; right: 0; padding: 60px 20px 20px; background: linear-gradient(transparent, rgba(0,0,0,0.95)); display: flex; align-items: center; gap: 15px; opacity: 0; transition: opacity 0.3s; z-index: 10; }
                 .openstyle-wrapper.ui-active .openstyle-ui { opacity: 1; }
                 
@@ -43,8 +42,8 @@
                 .openstyle-center-btn.hidden { opacity: 0; pointer-events: none; }
                 
                 .openstyle-loading { position: absolute; color: #fff; font-size: 18px; z-index: 5; text-shadow: 1px 1px 2px #000; }
+                .openstyle-error { position: absolute; color: #ff4444; font-size: 20px; z-index: 5; text-align: center; background: rgba(0,0,0,0.8); padding: 20px; border-radius: 10px; }
                 
-                /* Адаптивность для смартфонов */
                 @media (max-width: 768px) {
                     .openstyle-ui { padding: 20px 10px; gap: 10px; }
                     .openstyle-btn svg { width: 20px; height: 20px; }
@@ -59,6 +58,7 @@
         var html = $('<div class="openstyle-wrapper"></div>');
         var videoContainer = $('<div class="openstyle-video-container"></div>');
         var loadingText = $('<div class="openstyle-loading">Загрузка потока...</div>');
+        var errorText = $('<div class="openstyle-error" style="display:none;">Не удалось загрузить поток.<br>Сервер блокирует запрос.</div>');
         
         var video = $('<video playsinline></video>'); 
         
@@ -72,7 +72,7 @@
         var btnBack = $('<button class="openstyle-btn">Выход</button>');
 
         ui.append(btnPlay, timeText, progressBar, btnFullscreen, btnBack);
-        videoContainer.append(video, centerPlayBtn, loadingText, ui);
+        videoContainer.append(video, centerPlayBtn, loadingText, errorText, ui);
         html.append(videoContainer);
 
         var hls = null;
@@ -193,62 +193,64 @@
             if (!url) return;
             var videoEl = video[0];
 
-            function fallbackToLampa() {
-                Lampa.Noty.show('Поток не поддерживается. Переключение на встроенный плеер...', { style: 'info' });
-                setTimeout(function() {
-                    Lampa.Activity.back();
-                    setTimeout(function() { Lampa.Player.play(originalData); }, 300);
-                }, 1000);
-            }
-
-            function startPlayback() {
+            function startPlayback(playUrl) {
                 loadingText.show();
-                if (url.indexOf('.m3u8') !== -1) {
-                    if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-                        videoEl.src = url;
-                        videoEl.addEventListener('loadedmetadata', function() { loadingText.hide(); });
-                        videoEl.play().catch(function(){});
-                    } else if (window.Hls && Hls.isSupported()) {
-                        if (hls) hls.destroy();
-                        hls = new Hls({
-                            maxBufferLength: 30,
-                            xhrSetup: function (xhr) {
-                                xhr.setRequestHeader('Referer', originalData.url || 'https://google.com/');
-                                xhr.setRequestHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
-                            }
-                        });
-                        hls.loadSource(url);
-                        hls.attachMedia(videoEl);
-                        hls.on(Hls.Events.MANIFEST_PARSED, function () {
-                            loadingText.hide();
-                            videoEl.play().catch(function(e) { console.log('Autoplay blocked', e); });
-                        });
-                        hls.on(Hls.Events.ERROR, function (event, data) {
-                            if (data.fatal) {
-                                console.error('HLS Fatal Error:', data);
-                                loadingText.hide();
-                                hls.destroy();
-                                if (data.type === Hls.ErrorTypes.NETWORK_ERROR || data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                                    fallbackToLampa();
+                errorText.hide();
+
+                if (window.Hls && Hls.isSupported()) {
+                    if (hls) hls.destroy();
+                    hls = new Hls({
+                        maxBufferLength: 30,
+                        xhrSetup: function (xhr) {
+                            // Усиленная подмена заголовков
+                            xhr.setRequestHeader('Referer', originalData.url || 'https://google.com/');
+                            xhr.setRequestHeader('Origin', 'https://google.com');
+                            xhr.setRequestHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+                        }
+                    });
+                    hls.loadSource(playUrl);
+                    hls.attachMedia(videoEl);
+                    
+                    hls.on(Hls.Events.MANIFEST_PARSED, function () {
+                        loadingText.hide();
+                        videoEl.play().catch(function(e) { console.log('Autoplay blocked', e); });
+                    });
+                    
+                    hls.on(Hls.Events.ERROR, function (event, data) {
+                        if (data.fatal) {
+                            console.error('HLS Fatal Error:', data);
+                            
+                            // ЕСЛИ СЕТЕВАЯ ОШИБКА (CORS), ПРОБУЕМ ПРОКСИ LAMPA
+                            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && playUrl === url) {
+                                console.log('Прямое подключение не удалось. Пробуем через прокси Lampa...');
+                                var proxyUrl = Lampa.Utils.proxy(url); // Встроенный прокси Lampa
+                                if (proxyUrl !== url) {
+                                    startPlayback(proxyUrl);
+                                } else {
+                                    loadingText.hide();
+                                    errorText.show();
+                                    hls.destroy();
                                 }
+                            } else {
+                                loadingText.hide();
+                                errorText.show();
+                                hls.destroy();
                             }
-                        });
-                    } else {
-                        fallbackToLampa();
-                    }
+                        }
+                    });
                 } else {
-                    videoEl.src = url;
-                    videoEl.addEventListener('loadedmetadata', function() { loadingText.hide(); });
-                    videoEl.play().catch(function(){});
+                    loadingText.hide();
+                    errorText.show();
                 }
             }
 
-            if (url.indexOf('.m3u8') !== -1 && !window.Hls && !videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+            // Запускаем, дождавшись загрузки Hls.js
+            if (!window.Hls) {
                 var checkHls = setInterval(function() {
-                    if (window.Hls) { clearInterval(checkHls); startPlayback(); }
+                    if (window.Hls) { clearInterval(checkHls); startPlayback(url); }
                 }, 200);
             } else {
-                startPlayback();
+                startPlayback(url);
             }
         };
 
