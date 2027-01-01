@@ -1,12 +1,12 @@
 /*!
  * NoAds — плагин для Lampa, убирающий рекламу.
- * Версия: 2.0.0 (объединённая)
+ * Версия: 2.1.0
  *
  * Слои:
  *   1. Сеть: блокировка CUB (/api/ad/...), рекламных сетей, WebSocket,
  *      sendBeacon; перехват fetch/XHR с мягким «успешным» ответом.
  *   2. Плеер: чистка vast/preroll/midroll/postroll/advert-полей,
- *      глушение модулей рекламы.
+ *      глушение модулей рекламы, подмена Premium (hasPremium → true).
  *   3. DOM: скрытие баннеров/оверлеев, перемотка рекламных <video>,
  *      «Пропустить», нейтрализация менеджеров рекламы, Proxy на createElement.
  *
@@ -19,7 +19,7 @@
     if (window.__lampa_noads_loaded) return;
     window.__lampa_noads_loaded = true;
 
-    var VERSION = '2.0.0';
+    var VERSION = '2.1.0';
     var TAG = '[NoAds]';
 
     /* ------------------------------------------------------------------ */
@@ -350,6 +350,21 @@
         }
     }
 
+    /* --- Подмена Premium: заставляем Lampa думать, что у нас Premium --- */
+
+    function patchPremium() {
+        if (!window.Lampa) return;
+        var target = Lampa.Account || Lampa.User || Lampa.Premium;
+        if (!target || typeof target.hasPremium !== 'function' || target.hasPremium.__noads) return;
+
+        var fake = function () {
+            return true;
+        };
+        fake.__noads = true;
+        target.hasPremium = fake;
+        log('Account.hasPremium перехвачен → всегда true');
+    }
+
     /* --- Заглушка рекламных модулей по факту наличия методов ---------- */
 
     var AD_MODULE_RE = /^(preroll|advert|ad|ads|adpreroll|vastpreroll|adfox|cubad)/i;
@@ -638,18 +653,19 @@
         }
     }
 
-    try { patchPlayer(); patchAdModules(); killAdManagers(); } catch (e) { log(e); }
+    try { patchPlayer(); patchAdModules(); killAdManagers(); patchPremium(); } catch (e) { log(e); }
 
     onReady(function () {
         try { patchPlayer(); } catch (e) { log(e); }
         try { patchAdModules(); } catch (e) { log(e); }
         try { killAdManagers(); } catch (e) { log(e); }
+        try { patchPremium(); } catch (e) { log(e); }
         try { watchAdVideos(); } catch (e) { log(e); }
         try { watchDOM(); } catch (e) { log(e); }
 
-        /* Периодический ре-патч: модуль Ad может появиться позже ready */
         setInterval(function () {
             try { patchAdModules(); } catch (e) { /* ignore */ }
+            try { patchPremium(); } catch (e) { /* ignore */ }
         }, 500);
 
         if (window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
