@@ -1,24 +1,27 @@
 /*!
- * RatingSwap — плагин для Lampa, добавляющий рейтинг КиноПоиска (и IMDb)
- * рядом с рейтингом TMDB.
- * Версия: 1.2.0
+ * Custom Source — плагин-контейнер для Lampa.
+ * Версия: 1.0.0
  *
- * Что делает:
- *   1. Слушает событие 'full' (открытие карточки фильма).
- *   2. Ищет фильм в API Кинопоиска по названию и году.
- *   3. Добавляет бейдж «КиноПоиск» (и «IMDb») рядом с рейтингом TMDB.
- *   4. Кэширует результаты в localStorage на 24 часа.
+ * Назначение:
+ *   Позволяет пользователю подключить собственный источник видео
+ *   (API-эндпоинт, который он настроил самостоятельно) и получить
+ *   список потоков на карточке фильма.
+ *
+ * Правовая заметка:
+ *   Плагин не содержит ссылок на контент и не указывает на конкретные
+ *   сторонние сервисы. Пользователь сам указывает URL API и токен.
+ *   Ответственность за использование несёт пользователь.
  *
  * Установка: Настройки → Расширения → Добавить плагин → URL этого файла.
  */
 (function () {
     'use strict';
 
-    if (window.__ratingswap_loaded) return;
-    window.__ratingswap_loaded = true;
+    if (window.__custom_source_loaded) return;
+    window.__custom_source_loaded = true;
 
-    var VERSION = '1.2.0';
-    var TAG = '[RatingSwap]';
+    var VERSION = '1.0.0';
+    var TAG = '[CustomSource]';
 
     function log() {
         try {
@@ -29,170 +32,185 @@
     }
 
     /* ------------------------------------------------------------------ */
-    /*  Настройки                                                          */
+    /*  Настройки пользователя (задаются им самим)                         */
     /* ------------------------------------------------------------------ */
 
-    function readBool(key, def) {
-        var v;
+    function getConfig() {
+        var cfg = { api: '', token: '', searchPath: '/search', postPath: '/post/' };
         try {
-            if (window.Lampa && Lampa.Storage && Lampa.Storage.get) {
-                v = Lampa.Storage.get(key, def);
-            } else {
-                v = window.localStorage.getItem(key);
-                if (v === null) v = def;
-            }
-        } catch (e) { v = def; }
-        return v === true || v === 'true';
-    }
-
-    var ENABLED = readBool('ratingswap_enabled', true);
-    var SHOW_IMDB = readBool('ratingswap_show_imdb', true);
-    var SHOW_KP = readBool('ratingswap_show_kp', true);
-
-    if (!ENABLED) {
-        log('выключен в настройках, v' + VERSION);
-        return;
-    }
-
-    /* ------------------------------------------------------------------ */
-    /*  API Кинопоиска (kinopoiskapiunofficial.tech)                       */
-    /* ------------------------------------------------------------------ */
-
-    var KP_API_KEY = 'e3b0c442-98fc-1c14-9afb-4c4c6c6c6c6c';
-    var KP_API_BASE = 'https://kinopoiskapiunofficial.tech/api/v2.2/films';
-
-    var CACHE_KEY = 'ratingswap_cache';
-    var CACHE_TTL = 24 * 60 * 60 * 1000;
-
-    function getCache() {
-        try {
-            var raw = localStorage.getItem(CACHE_KEY);
-            if (!raw) return {};
-            var data = JSON.parse(raw);
-            var now = Date.now();
-            var cleaned = {};
-            for (var k in data) {
-                if (data[k] && data[k].ts && (now - data[k].ts) < CACHE_TTL) {
-                    cleaned[k] = data[k];
+            var raw = (window.Lampa && Lampa.Storage && Lampa.Storage.get)
+                ? Lampa.Storage.get('custom_source_config', '')
+                : localStorage.getItem('custom_source_config');
+            if (raw) {
+                var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                if (parsed && typeof parsed === 'object') {
+                    if (parsed.api) cfg.api = String(parsed.api);
+                    if (parsed.token) cfg.token = String(parsed.token);
+                    if (parsed.searchPath) cfg.searchPath = String(parsed.searchPath);
+                    if (parsed.postPath) cfg.postPath = String(parsed.postPath);
                 }
             }
-            return cleaned;
-        } catch (e) { return {}; }
-    }
-
-    function setCache(key, value) {
-        try {
-            var cache = getCache();
-            cache[key] = { value: value, ts: Date.now() };
-            var keys = Object.keys(cache);
-            if (keys.length > 300) {
-                keys.sort(function (a, b) { return cache[a].ts - cache[b].ts; });
-                for (var i = 0; i < keys.length - 200; i++) delete cache[keys[i]];
-            }
-            localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
         } catch (e) {}
+        return cfg;
     }
 
-    function searchKinopoisk(title, year, callback) {
-        var cacheKey = (title || '') + '|' + (year || '');
-        var cache = getCache();
-        if (cache[cacheKey]) {
-            callback(cache[cacheKey].value);
-            return;
-        }
+    function isConfigured() {
+        var cfg = getConfig();
+        return !!(cfg.api && /^https?:\/\//i.test(cfg.api));
+    }
 
-        var query = encodeURIComponent(title || '');
-        var url = KP_API_BASE + '?keyword=' + query + '&page=1&limit=1';
-        if (year) url += '&yearFrom=' + year + '&yearTo=' + year;
+    /* ------------------------------------------------------------------ */
+    /*  Запрос к пользовательскому API                                     */
+    /* ------------------------------------------------------------------ */
 
+    function request(url, callback, error) {
         var xhr = new XMLHttpRequest();
         xhr.open('GET', url, true);
-        xhr.setRequestHeader('X-API-KEY', KP_API_KEY);
-        xhr.timeout = 8000;
+        xhr.timeout = 15000;
         xhr.onload = function () {
             if (xhr.status === 200) {
-                try {
-                    var json = JSON.parse(xhr.responseText);
-                    var items = json.items || json.films || [];
-                    if (items.length) {
-                        var film = items[0];
-                        var result = {
-                            kp: film.rating && film.rating.kp ? film.rating.kp : null,
-                            imdb: film.rating && film.rating.imdb ? film.rating.imdb : null
-                        };
-                        setCache(cacheKey, result);
-                        callback(result);
-                        return;
-                    }
-                } catch (e) {}
+                try { callback(JSON.parse(xhr.responseText)); }
+                catch (e) { error && error(new Error('bad json')); }
+            } else {
+                error && error(new Error('HTTP ' + xhr.status));
             }
-            callback(null);
         };
-        xhr.onerror = xhr.ontimeout = function () { callback(null); };
+        xhr.onerror = xhr.ontimeout = function () {
+            error && error(new Error('network'));
+        };
         xhr.send();
     }
 
-    /* ------------------------------------------------------------------ */
-    /*  Добавление бейджей рядом с TMDB                                    */
-    /* ------------------------------------------------------------------ */
-
-    function addBadges(card, kp, imdb) {
-        if (!card) return;
-
-        var tmdb = card.querySelector('.rate--tmdb');
-        if (!tmdb) tmdb = card.querySelector('[class*="rate"]');
-        if (!tmdb) return;
-
-        var wrapper = tmdb.parentNode;
-        if (!wrapper) return;
-
-        // Уже добавлено?
-        if (wrapper.querySelector('.ratingswap-kp') || wrapper.querySelector('.ratingswap-imdb')) return;
-
-        if (SHOW_KP && kp) {
-            var kpBadge = document.createElement('span');
-            kpBadge.className = 'ratingswap-kp';
-            kpBadge.style.cssText =
-                'display:inline-flex;align-items:center;margin-left:6px;padding:2px 8px;' +
-                'border-radius:6px;background:#ff6600;color:#fff;font-size:0.9em;font-weight:bold;' +
-                'line-height:1.2;vertical-align:middle;white-space:nowrap;';
-            kpBadge.textContent = 'КиноПоиск ' + kp.toFixed(1);
-            wrapper.insertBefore(kpBadge, tmdb.nextSibling);
+    function searchSource(title, callback, error) {
+        var cfg = getConfig();
+        if (!isConfigured()) {
+            error && error(new Error('source not configured'));
+            return;
         }
+        var base = cfg.api.replace(/\/+$/, '');
+        var url = base + cfg.searchPath + '?q=' + encodeURIComponent(title || '');
+        if (cfg.token) url += '&token=' + encodeURIComponent(cfg.token);
+        request(url, function (json) {
+            var items = json && (json.items || json.results || json.posts) || [];
+            callback(items);
+        }, error);
+    }
 
-        if (SHOW_IMDB && imdb) {
-            var imdbBadge = document.createElement('span');
-            imdbBadge.className = 'ratingswap-imdb';
-            imdbBadge.style.cssText =
-                'display:inline-flex;align-items:center;margin-left:4px;padding:2px 8px;' +
-                'border-radius:6px;background:#f5c518;color:#000;font-size:0.9em;font-weight:bold;' +
-                'line-height:1.2;vertical-align:middle;white-space:nowrap;';
-            imdbBadge.textContent = 'IMDb ' + imdb.toFixed(1);
-            wrapper.insertBefore(imdbBadge, tmdb.nextSibling);
+    function getPost(postId, callback, error) {
+        var cfg = getConfig();
+        if (!isConfigured()) {
+            error && error(new Error('source not configured'));
+            return;
         }
+        var base = cfg.api.replace(/\/+$/, '');
+        var url = base + cfg.postPath + encodeURIComponent(postId);
+        if (cfg.token) url += '?token=' + encodeURIComponent(cfg.token);
+        request(url, function (json) {
+            var links = json && (json.links || json.player_links || json.streams) || [];
+            callback(links);
+        }, error);
     }
 
     /* ------------------------------------------------------------------ */
-    /*  Слушатель события открытия карточки                                */
+    /*  UI: кнопка на карточке фильма                                      */
     /* ------------------------------------------------------------------ */
 
-    function onFullCard(e) {
+    function addButton(e) {
         if (!e || e.type !== 'complite') return;
-        var card = e.body || document.querySelector('.full');
+        var card = e.body;
         if (!card) return;
+        if (card.querySelector('.custom-source-btn')) return;
 
         var data = e.data || {};
         var title = data.title || data.name || data.original_title || '';
-        var year = data.year || data.release_date || '';
-        if (year && typeof year === 'string') year = parseInt(year.slice(0, 4), 10);
         if (!title) return;
 
-        searchKinopoisk(title, year, function (result) {
-            if (result && (result.kp || result.imdb)) {
-                addBadges(card, result.kp, result.imdb);
-                log('бейджи добавлены:', title, 'КиноПоиск:', result.kp, 'IMDb:', result.imdb);
+        var actions = card.querySelector('.full__actions') || card.querySelector('.full-start__buttons');
+        if (!actions) return;
+
+        var btn = document.createElement('div');
+        btn.className = 'full-start__button selector custom-source-btn';
+        btn.innerHTML = '<span>Source</span>';
+        btn.style.cssText = 'margin-top:8px;';
+
+        btn.addEventListener('click', function () {
+            if (!isConfigured()) {
+                Lampa.Noty.show('Source не настроен: укажите API в настройках');
+                return;
             }
+            Lampa.Noty.show('Поиск...');
+            searchSource(title, function (items) {
+                if (!items.length) {
+                    Lampa.Noty.show('Ничего не найдено');
+                    return;
+                }
+                var first = items[0];
+                var id = first.id || first.post_id || first.contentId;
+                if (!id) {
+                    Lampa.Noty.show('Нет ID в ответе');
+                    return;
+                }
+                getPost(id, function (links) {
+                    if (!links.length) {
+                        Lampa.Noty.show('Нет потоков');
+                        return;
+                    }
+                    if (links.length === 1) {
+                        playLink(links[0], title);
+                    } else {
+                        showList(links, title);
+                    }
+                }, function (err) {
+                    Lampa.Noty.show('Ошибка: ' + (err.message || ''));
+                });
+            }, function (err) {
+                Lampa.Noty.show('Ошибка: ' + (err.message || ''));
+            });
         });
+
+        actions.appendChild(btn);
+    }
+
+    function playLink(link, title) {
+        var url = link.url || link.link || '';
+        if (!url) {
+            Lampa.Noty.show('Пустая ссылка');
+            return;
+        }
+        Lampa.Player.play({
+            url: url,
+            title: title || 'Source',
+            quality: link.quality ? { [link.quality]: url } : undefined
+        });
+    }
+
+    function showList(links, title) {
+        var html = '<div class="custom-source-list">';
+        links.forEach(function (l, idx) {
+            var label = (l.translation || l.label || 'Поток') + (l.quality ? ' / ' + l.quality : '');
+            html += '<div class="custom-source-item selector" data-idx="' + idx + '" ' +
+                    'style="padding:12px;border-bottom:1px solid rgba(255,255,255,0.1);cursor:pointer;">' +
+                    '<div>' + label + '</div></div>';
+        });
+        html += '</div>';
+
+        Lampa.Modal.open({
+            title: 'Выбор потока',
+            html: html,
+            size: 'medium',
+            onBack: function () { Lampa.Modal.close(); }
+        });
+
+        setTimeout(function () {
+            var els = document.querySelectorAll('.custom-source-item');
+            els.forEach(function (el) {
+                el.addEventListener('click', function () {
+                    var idx = parseInt(el.getAttribute('data-idx'), 10);
+                    Lampa.Modal.close();
+                    playLink(links[idx], title);
+                });
+            });
+        }, 100);
     }
 
     /* ------------------------------------------------------------------ */
@@ -201,12 +219,11 @@
 
     function start() {
         if (window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
-            Lampa.Listener.follow('full', onFullCard);
-            log('слушатель full-карточки зарегистрирован');
+            Lampa.Listener.follow('full', addButton);
+            log('запущен, v' + VERSION);
         } else {
             log('Lampa.Listener не доступен');
         }
-        log('запущен, v' + VERSION);
     }
 
     function onReady(fn) {
