@@ -6,7 +6,7 @@
  *   1. Сеть: блокировка CUB (/api/ad/...), рекламных сетей, WebSocket,
  *      sendBeacon; перехват fetch/XHR с мягким «успешным» ответом.
  *   2. Плеер: чистка vast/preroll/midroll/postroll/advert-полей,
- *      глушение модулей рекламы, опциональный «жёсткий режим» прероллов.
+ *      глушение модулей рекламы.
  *   3. DOM: скрытие баннеров/оверлеев, перемотка рекламных <video>,
  *      «Пропустить», нейтрализация менеджеров рекламы, Proxy на createElement.
  *
@@ -42,7 +42,6 @@
     }
 
     var ENABLED = readBool('noads_enabled', true);
-    var HARD = readBool('noads_hard', false);
 
     var stats = { requests: 0, videos: 0, nodes: 0, players: 0, ws: 0, beacons: 0 };
 
@@ -323,37 +322,6 @@
         }
     }
 
-    var armed = [];
-
-    function releaseArmed() {
-        while (armed.length) {
-            var data = armed.pop();
-            try {
-                Object.defineProperty(data, 'iptv', {
-                    value: false, writable: true, configurable: true, enumerable: true
-                });
-            } catch (e) { /* ignore */ }
-        }
-    }
-
-    function armHard(data) {
-        if (!data || typeof data !== 'object' || data.iptv) return;
-        try {
-            Object.defineProperty(data, 'iptv', {
-                configurable: true,
-                enumerable: false,
-                get: function () { return true; },
-                set: function (v) {
-                    Object.defineProperty(data, 'iptv', {
-                        value: v, writable: true, configurable: true, enumerable: true
-                    });
-                }
-            });
-            armed.push(data);
-            setTimeout(releaseArmed, 15000);
-        } catch (e) { /* ignore */ }
-    }
-
     function patchPlayer() {
         var P = window.Lampa && Lampa.Player;
         if (!P || typeof P.play !== 'function' || P.play.__noads) return;
@@ -362,7 +330,6 @@
         var wrapped = function (data) {
             try {
                 cleanPlayerData(data);
-                if (HARD) armHard(data);
                 stats.players++;
             } catch (e) { /* ignore */ }
             return nativePlay.apply(this, arguments);
@@ -380,13 +347,6 @@
             };
             wrappedPl.__noads = true;
             P.playlist = wrappedPl;
-        }
-
-        if (P.listener && typeof P.listener.follow === 'function') {
-            P.listener.follow('start', releaseArmed);
-            P.listener.follow('external', releaseArmed);
-            P.listener.follow('destroy', releaseArmed);
-            P.listener.follow('ready', releaseArmed);
         }
     }
 
@@ -648,6 +608,6 @@
             try { removeBanners(); } catch (e) { /* ignore */ }
         }, 1500);
 
-        log('запущен, v' + VERSION + (HARD ? ' (жёсткий режим)' : ''));
+        log('запущен, v' + VERSION);
     });
 })();
