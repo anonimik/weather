@@ -1,11 +1,11 @@
 /*!
  * Filmix Online — плагин-балансер для Lampa.
- * Версия: 1.0.0
+ * Версия: 1.1.0
  *
  * Что делает:
- *   1. Добавляет Filmix в стандартный список онлайн-балансеров Lampa.
+ *   1. Встраивает Filmix в стандартное окно онлайн-просмотра Lampa.
  *   2. Ищет фильм по названию через filmixapp.cyou.
- *   3. Показывает список озвучек/качеств в стандартном окне онлайн-модов.
+ *   3. Показывает список озвучек/качеств.
  *   4. Запускает поток через Lampa.Player.play.
  *
  * Установка: Настройки → Расширения → Добавить плагин → URL этого файла.
@@ -16,7 +16,7 @@
     if (window.__filmix_online_loaded) return;
     window.__filmix_online_loaded = true;
 
-    var VERSION = '1.0.0';
+    var VERSION = '1.1.0';
     var TAG = '[Filmix]';
 
     function log() {
@@ -26,10 +26,6 @@
             console.log.apply(console, args);
         } catch (e) {}
     }
-
-    /* ------------------------------------------------------------------ */
-    /*  Настройки                                                          */
-    /* ------------------------------------------------------------------ */
 
     function getToken() {
         try {
@@ -98,17 +94,15 @@
     }
 
     /* ------------------------------------------------------------------ */
-    /*  Встраивание в стандартный список онлайн-модов Lampa                */
+    /*  Встраивание в окно онлайн-просмотра Lampa                          */
     /* ------------------------------------------------------------------ */
 
-    // Lampa хранит балансеры в Lampa.Online (или Lampa.OnlineBalancers)
-    // Регистрируем свой балансер через стандартный механизм, если он есть.
-    function registerBalancer() {
-        try {
-            if (!window.Lampa) return;
+    function addFilmixToOnline() {
+        if (!window.Lampa) return false;
 
-            // Если есть Lampa.Online — добавляем туда
-            if (Lampa.Online && typeof Lampa.Online.add === 'function') {
+        // Вариант 1: Lampa.Online.add
+        if (Lampa.Online && typeof Lampa.Online.add === 'function') {
+            try {
                 Lampa.Online.add({
                     name: 'Filmix',
                     id: 'filmix',
@@ -119,8 +113,7 @@
                                 return {
                                     title: p.title || title,
                                     id: p.id,
-                                    year: p.year || '',
-                                    quality: p.quality || 'auto'
+                                    year: p.year || ''
                                 };
                             }));
                         }, error);
@@ -131,20 +124,56 @@
                                 return {
                                     title: (l.translation || 'Озвучка') + ' / ' + (l.quality || 'auto'),
                                     url: l.link || l.url || '',
-                                    quality: l.quality || '',
-                                    translation: l.translation || ''
+                                    quality: l.quality || ''
                                 };
                             }).filter(function (l) { return l.url; });
                             call(links);
                         }, error);
                     }
                 });
-                log('Filmix добавлен в Lampa.Online');
-                return;
+                log('Filmix добавлен в Lampa.Online.add');
+                return true;
+            } catch (e) {
+                log('Lampa.Online.add error:', e && e.message);
             }
+        }
 
-            // Fallback: если Lampa.Online нет — добавляем в Lampa.OnlineBalancers (старый API)
-            if (Lampa.OnlineBalancers && typeof Lampa.OnlineBalancers.push === 'function') {
+        // Вариант 2: Lampa.Online.new / Lampa.Online.register
+        if (Lampa.Online && typeof Lampa.Online.new === 'function') {
+            try {
+                Lampa.Online.new({
+                    name: 'Filmix',
+                    id: 'filmix',
+                    search: function (title, call, error) {
+                        searchFilmix(title, function (posts) {
+                            call(posts.map(function (p) {
+                                return { title: p.title || title, id: p.id, year: p.year || '' };
+                            }));
+                        }, error);
+                    },
+                    get: function (item, call, error) {
+                        getPost(item.id, function (post) {
+                            var links = (post.player_links || []).map(function (l) {
+                                return {
+                                    title: (l.translation || 'Озвучка') + ' / ' + (l.quality || 'auto'),
+                                    url: l.link || l.url || '',
+                                    quality: l.quality || ''
+                                };
+                            }).filter(function (l) { return l.url; });
+                            call(links);
+                        }, error);
+                    }
+                });
+                log('Filmix добавлен в Lampa.Online.new');
+                return true;
+            } catch (e) {
+                log('Lampa.Online.new error:', e && e.message);
+            }
+        }
+
+        // Вариант 3: Lampa.OnlineBalancers.push
+        if (Lampa.OnlineBalancers && typeof Lampa.OnlineBalancers.push === 'function') {
+            try {
                 Lampa.OnlineBalancers.push({
                     name: 'Filmix',
                     id: 'filmix',
@@ -169,24 +198,60 @@
                     }
                 });
                 log('Filmix добавлен в Lampa.OnlineBalancers');
-                return;
+                return true;
+            } catch (e) {
+                log('Lampa.OnlineBalancers.push error:', e && e.message);
             }
-
-            // Если ничего нет — работаем через событие full (как раньше)
-            if (Lampa.Listener && Lampa.Listener.follow) {
-                Lampa.Listener.follow('full', addFallbackButton);
-                log('Filmix добавлен через fallback (full)');
-            }
-        } catch (e) {
-            log('registerBalancer error:', e && e.message ? e.message : e);
         }
+
+        // Вариант 4: перехват Lampa.Online.start — добавляем свою вкладку в список
+        if (Lampa.Online && typeof Lampa.Online.start === 'function' && !Lampa.Online.start.__filmix) {
+            var nativeStart = Lampa.Online.start;
+            Lampa.Online.start = function (e) {
+                try {
+                    if (e && e.body) {
+                        // Ищем контейнер вкладок
+                        var tabs = e.body.querySelector('.online__tabs') || e.body.querySelector('.online-tabs');
+                        if (tabs && !tabs.querySelector('.filmix-tab')) {
+                            var tab = document.createElement('div');
+                            tab.className = 'online__tab selector filmix-tab';
+                            tab.innerHTML = 'Filmix';
+                            tab.addEventListener('click', function () {
+                                // Открываем Filmix в том же окне
+                                var title = (e.data && (e.data.title || e.data.name)) || '';
+                                if (!title) return;
+                                searchFilmix(title, function (posts) {
+                                    var post = posts[0];
+                                    getPost(post.id, function (postData) {
+                                        showList(postData, title);
+                                    }, function (err) {
+                                        Lampa.Noty.show('Filmix: ' + (err.message || 'ошибка'));
+                                    });
+                                }, function (err) {
+                                    Lampa.Noty.show('Filmix: ' + (err.message || 'не найдено'));
+                                });
+                            });
+                            tabs.appendChild(tab);
+                        }
+                    }
+                } catch (err) {
+                    log('Online.start patch error:', err && err.message);
+                }
+                return nativeStart.apply(this, arguments);
+            };
+            Lampa.Online.start.__filmix = true;
+            log('перехвачен Lampa.Online.start');
+            return true;
+        }
+
+        return false;
     }
 
     /* ------------------------------------------------------------------ */
-    /*  Fallback: кнопка на карточке (если нет Lampa.Online)               */
+    /*  Fallback: кнопка на карточке (если ничего не сработало)            */
     /* ------------------------------------------------------------------ */
 
-    function addFallbackButton(e) {
+    function addButton(e) {
         try {
             if (!e || e.type !== 'complite') return;
             var card = e.body;
@@ -221,7 +286,7 @@
 
             actions.appendChild(btn);
         } catch (err) {
-            log('addFallbackButton error:', err && err.message ? err.message : err);
+            log('addButton error:', err && err.message);
         }
     }
 
@@ -290,7 +355,14 @@
     /* ------------------------------------------------------------------ */
 
     function start() {
-        registerBalancer();
+        var added = addFilmixToOnline();
+        if (!added) {
+            // Если не удалось встроиться в окно онлайн — добавляем кнопку на карточку
+            if (window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
+                Lampa.Listener.follow('full', addButton);
+                log('Filmix добавлен через fallback (кнопка на карточке)');
+            }
+        }
         log('запущен, v' + VERSION);
     }
 
