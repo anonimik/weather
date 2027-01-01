@@ -1,12 +1,12 @@
 /*!
- * RatingSwap — плагин для Lampa, добавляющий рейтинг Кинопоиска (и IMDb)
+ * RatingSwap — плагин для Lampa, добавляющий рейтинг КиноПоиска (и IMDb)
  * рядом с рейтингом TMDB.
- * Версия: 1.1.0
+ * Версия: 1.2.0
  *
  * Что делает:
  *   1. Слушает событие 'full' (открытие карточки фильма).
  *   2. Ищет фильм в API Кинопоиска по названию и году.
- *   3. Добавляет бейдж «KP» (и «IMDb») рядом с рейтингом TMDB, НЕ скрывая TMDB.
+ *   3. Добавляет бейдж «КиноПоиск» (и «IMDb») рядом с рейтингом TMDB.
  *   4. Кэширует результаты в localStorage на 24 часа.
  *
  * Установка: Настройки → Расширения → Добавить плагин → URL этого файла.
@@ -17,7 +17,7 @@
     if (window.__ratingswap_loaded) return;
     window.__ratingswap_loaded = true;
 
-    var VERSION = '1.1.0';
+    var VERSION = '1.2.0';
     var TAG = '[RatingSwap]';
 
     function log() {
@@ -139,18 +139,15 @@
     function addBadges(card, kp, imdb) {
         if (!card) return;
 
-        // Ищем блок с рейтингом TMDB — Lampa обычно использует .rate--tmdb
         var tmdb = card.querySelector('.rate--tmdb');
-        if (!tmdb) {
-            // fallback: ищем любой элемент с классом rate
-            tmdb = card.querySelector('[class*="rate"]');
-        }
+        if (!tmdb) tmdb = card.querySelector('[class*="rate"]');
         if (!tmdb) return;
 
-        // Уже добавлено?
-        if (tmdb.parentNode.querySelector('.ratingswap-kp')) return;
-
         var wrapper = tmdb.parentNode;
+        if (!wrapper) return;
+
+        // Уже добавлено?
+        if (wrapper.querySelector('.ratingswap-kp') || wrapper.querySelector('.ratingswap-imdb')) return;
 
         if (SHOW_KP && kp) {
             var kpBadge = document.createElement('span');
@@ -158,8 +155,8 @@
             kpBadge.style.cssText =
                 'display:inline-flex;align-items:center;margin-left:6px;padding:2px 8px;' +
                 'border-radius:6px;background:#ff6600;color:#fff;font-size:0.9em;font-weight:bold;' +
-                'line-height:1.2;vertical-align:middle;';
-            kpBadge.textContent = 'KP ' + kp.toFixed(1);
+                'line-height:1.2;vertical-align:middle;white-space:nowrap;';
+            kpBadge.textContent = 'КиноПоиск ' + kp.toFixed(1);
             wrapper.insertBefore(kpBadge, tmdb.nextSibling);
         }
 
@@ -169,7 +166,7 @@
             imdbBadge.style.cssText =
                 'display:inline-flex;align-items:center;margin-left:4px;padding:2px 8px;' +
                 'border-radius:6px;background:#f5c518;color:#000;font-size:0.9em;font-weight:bold;' +
-                'line-height:1.2;vertical-align:middle;';
+                'line-height:1.2;vertical-align:middle;white-space:nowrap;';
             imdbBadge.textContent = 'IMDb ' + imdb.toFixed(1);
             wrapper.insertBefore(imdbBadge, tmdb.nextSibling);
         }
@@ -193,7 +190,7 @@
         searchKinopoisk(title, year, function (result) {
             if (result && (result.kp || result.imdb)) {
                 addBadges(card, result.kp, result.imdb);
-                log('бейджи добавлены:', title, 'KP:', result.kp, 'IMDb:', result.imdb);
+                log('бейджи добавлены:', title, 'КиноПоиск:', result.kp, 'IMDb:', result.imdb);
             }
         });
     }
