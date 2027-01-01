@@ -5,7 +5,7 @@
   window.__lampa_noads_loaded = true;
 
   var NAME = 'NoAds+LMX';
-  var VERSION = '3.1.0';
+  var VERSION = '3.3.0';
   var TAG = '[NoAds]';
   var COMPONENT = 'noads_lmx';
   var started = false;
@@ -15,7 +15,7 @@
   var patched = {
     ajax: false, fetch: false, xhr: false, media: false,
     player: false, utils: false, ima: false, account: false,
-    storage: false, accountApi: false
+    storage: false, accountApi: false, image: false
   };
 
   var PREMIUM_UNTIL = 4102444800000;
@@ -44,28 +44,46 @@
     'adriver.ru', 'betweendigital.com', 'buzzoola.com', 'otm-r.com',
     'hybrid.ai', 'mediasniper.ru', 'adhigh.net', 'videonow.ru',
     'moevideo.biz', 'admixer.net', 'ad.mail.ru', 'weborama-tech.ru',
-    'ad.cub.red', 'ads.cub.red'
+    'ad.cub.red', 'ads.cub.red',
+    'ad.cub.rip', 'ads.cub.rip',
+    'ad.standby.cub.red', 'ads.standby.cub.red',
+    'ad.nackhui.com', 'ads.nackhui.com'
   ];
 
   var AD_DOMAINS_SUBSTR = [
     'cub.best/api/ad', 'cub.black/api/ad', 'cubnotrip.top/api/ad',
-    'durex.monster/api/ad', 'cub.best/api/metric', 'cub.black/api/metric',
-    'cubnotrip.top/api/metric', 'yandex.ru/adfox'
+    'durex.monster/api/ad', 'cub.red/api/ad', 'cub.rip/api/ad',
+    'standby.cub.red/api/ad', 'nackhui.com/api/ad',
+    'cub.best/api/metric', 'cub.black/api/metric',
+    'cubnotrip.top/api/metric', 'durex.monster/api/metric',
+    'cub.red/api/metric', 'cub.rip/api/metric',
+    'standby.cub.red/api/metric', 'nackhui.com/api/metric',
+    'yandex.ru/adfox'
   ];
 
   var AD_PATHS = [
     /\/api\/ad\//i,
+    /\/api\/ad\/get\/preroll/i,
+    /\/api\/ad\/get\/banner/i,
     /\/vast\.xml(\?|$)/i,
     /[?&]vast(_url|_tag)?=/i,
     /\/api\/metric/i
   ];
 
+  // Убраны слишком общие маркеры ('adservice', 'adserver', 'method=screen', 'ad_')
+  // и оставлены только однозначные
   var AD_MARKERS = [
-    '/ad/', '/ads/', '/adv/', '/adserver/', 'adserver', 'adservice',
-    'adfox', 'adsystem', '/api/ad/get/banner', '/api/ad/get/preroll'
+    '/api/ad/get/banner', '/api/ad/get/preroll',
+    '/api/ad/get/', '/api/metric',
+    '/adsystem/', '/adfox/'
   ];
 
-  var AD_WEBSOCKETS = ['kurwa-bober.ninja:8443'];
+  var AD_WEBSOCKETS = [
+    'kurwa-bober.ninja:8443',
+    'cub.best:8443',
+    'cub.black:8443',
+    'nackhui.com:8443'
+  ];
 
   var DOMAIN_RE = [];
   for (var d = 0; d < AD_DOMAINS.length; d++) {
@@ -105,8 +123,9 @@
   function toUrl(value) {
     if (!value) return '';
     if (typeof value === 'string') return value;
-    if (value.url) return String(value.url);
-    if (value.src) return String(value.src);
+    if (typeof value.url === 'string') return value.url;
+    if (typeof value.src === 'string') return value.src;
+    if (typeof URL !== 'undefined' && value instanceof URL) return value.href;
     try { return String(value); } catch (e) { return ''; }
   }
 
@@ -115,10 +134,15 @@
     if (!url) return false;
     if (isBlocked(url)) return true;
     return /\/api\/ad\/get\/(preroll|banner)/i.test(url) ||
+      /\/api\/ad\/get\//i.test(url) ||
       /imasdk\.googleapis\.com\/js\/sdkloader\/ima3\.js/i.test(url) ||
       /(^|\/\/|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com)\b/i.test(url) ||
       /googleads\.g\.doubleclick\.net/i.test(url);
   }
+
+  /* ------------------------------------------------------------------ */
+  /*  Сеть — патчи                                                       */
+  /* ------------------------------------------------------------------ */
 
   function succeedXHR(xhr) {
     try {
@@ -127,10 +151,42 @@
       Object.defineProperty(xhr, 'statusText', { value: 'OK', configurable: true, writable: true });
       Object.defineProperty(xhr, 'responseText', { value: '{}', configurable: true, writable: true });
       Object.defineProperty(xhr, 'response', { value: '{}', configurable: true, writable: true });
+      Object.defineProperty(xhr, 'responseURL', { value: '', configurable: true, writable: true });
+      // Безопасные заглушки для заголовков
+      Object.defineProperty(xhr, 'getAllResponseHeaders', {
+        value: function () { return 'content-type: application/json\r\n'; },
+        configurable: true, writable: true
+      });
+      Object.defineProperty(xhr, 'getResponseHeader', {
+        value: function (name) {
+          return String(name).toLowerCase() === 'content-type' ? 'application/json' : null;
+        },
+        configurable: true, writable: true
+      });
     } catch (e) {}
     ['readystatechange', 'load', 'loadend'].forEach(function (name) {
-      try { xhr.dispatchEvent(new Event(name)); } catch (e) {}
+      try { xhr.dispatchEvent(new Event(name, { bubbles: false })); } catch (e) {}
     });
+  }
+
+  function makeFakeJqXHR(options) {
+    var fake = {
+      status: 200,
+      readyState: 4,
+      responseJSON: { ad: [] },
+      responseText: '{"ad":[]}',
+      responseXML: null,
+      statusText: 'success',
+      abort: function () { return fake; },
+      done: function (fn) { try { if (typeof fn === 'function') fn({ ad: [] }, 'success', fake); } catch (e) {} return fake; },
+      fail: function () { return fake; },
+      always: function (fn) { try { if (typeof fn === 'function') fn(fake, 'success'); } catch (e) {} return fake; },
+      then: function (fn) { try { if (typeof fn === 'function') fn({ ad: [] }, 'success', fake); } catch (e) {} return fake; },
+      catch: function () { return fake; },
+      getResponseHeader: function (name) { return String(name).toLowerCase() === 'content-type' ? 'application/json' : null; },
+      getAllResponseHeaders: function () { return 'content-type: application/json\r\n'; }
+    };
+    return fake;
   }
 
   function patchJqueryAjax() {
@@ -141,10 +197,18 @@
       if (isAdUrl(url)) {
         stats.requests++;
         log('заблокирован ajax', toUrl(url));
-        var fake = { status: 200, readyState: 4, responseJSON: { ad: [] }, responseText: '{"ad":[]}', abort: function () {} };
+        var fake = makeFakeJqXHR(options);
+        var ctx = options && options.context ? options.context : (options || {});
         setTimeout(function () {
-          if (options && typeof options.success === 'function') options.success({ ad: [] }, 'success', fake);
-          if (options && typeof options.complete === 'function') options.complete(fake, 'success');
+          if (options && typeof options.success === 'function') {
+            try { options.success.call(ctx, { ad: [] }, 'success', fake); } catch (e) { log(e); }
+          }
+          if (options && typeof options.complete === 'function') {
+            try { options.complete.call(ctx, fake, 'success'); } catch (e) { log(e); }
+          }
+          if (options && typeof options.always === 'function') {
+            try { options.always.call(ctx, fake, 'success'); } catch (e) { log(e); }
+          }
         }, 0);
         return fake;
       }
@@ -210,12 +274,19 @@
     var Wrapped = function (url, protocols) {
       if (isBlockedWebSocket(url)) {
         stats.ws++;
-        return {
-          readyState: 3,
-          close: function () {}, send: function () {},
-          addEventListener: function () {}, removeEventListener: function () {},
-          dispatchEvent: function () { return false; }
-        };
+        // Возвращаем объект с прототипом WebSocket, чтобы instanceof работал
+        var fake = Object.create(nativeWS.prototype);
+        try {
+          Object.defineProperty(fake, 'readyState', { value: 3, configurable: true });
+          Object.defineProperty(fake, 'url', { value: String(url), configurable: true });
+          Object.defineProperty(fake, 'protocol', { value: '', configurable: true });
+          Object.defineProperty(fake, 'binaryType', { value: 'blob', configurable: true, writable: true });
+          Object.defineProperty(fake, 'bufferedAmount', { value: 0, configurable: true });
+          Object.defineProperty(fake, 'close', { value: function () {}, configurable: true, writable: true });
+          Object.defineProperty(fake, 'send', { value: function () {}, configurable: true, writable: true });
+        } catch (e) {}
+        // addEventListener/removeEventListener/dispatchEvent берём с EventTarget.prototype
+        return fake;
       }
       return new nativeWS(url, protocols);
     };
@@ -225,13 +296,48 @@
     window.WebSocket = Wrapped;
   }
 
+  function patchImage() {
+    var NativeImage = window.Image;
+    if (!NativeImage || NativeImage.__noads) return;
+    var desc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    if (!desc || !desc.set) return;
+
+    var Wrapped = function (w, h) {
+      var img = new NativeImage(w, h);
+      try {
+        Object.defineProperty(img, 'src', {
+          set: function (v) {
+            if (isAdUrl(v)) { log('заблокирован Image', v); return; }
+            desc.set.call(this, v);
+          },
+          get: function () { return desc.get.call(this); },
+          configurable: true
+        });
+      } catch (e) {}
+      return img;
+    };
+    Wrapped.__noads = true;
+    Wrapped.prototype = NativeImage.prototype;
+    window.Image = Wrapped;
+    patched.image = true;
+  }
+
   /* ------------------------------------------------------------------ */
   /*  Медиа                                                              */
   /* ------------------------------------------------------------------ */
 
   function finishMedia(el) {
     try { el.pause(); } catch (e) {}
-    try { el.currentTime = el.duration || 999999; } catch (e) {}
+    var dur = 0;
+    try {
+      dur = el.duration;
+      if (isFinite(dur) && dur > 0) {
+        el.currentTime = dur;
+      } else {
+        // duration === NaN / Infinity / 0 — не трогаем currentTime
+        try { el.currentTime = 999999; } catch (e) {}
+      }
+    } catch (e) {}
     ['ended', 'pause', 'abort', 'emptied'].forEach(function (name) {
       try { el.dispatchEvent(new Event(name)); } catch (e) {}
     });
@@ -269,17 +375,22 @@
     v.__noads = true;
     stats.videos++;
     try { v.muted = true; v.volume = 0; } catch (e) {}
+    var done = false;
     var finish = function () {
+      if (done) return;
+      done = true;
       try {
         v.muted = true;
-        if (isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
+        if (isFinite(v.duration) && v.duration > 0) {
+          try { v.currentTime = v.duration; } catch (e) {}
+        }
         v.pause();
         try { v.dispatchEvent(new Event('ended')); } catch (e) {}
       } catch (e) {}
     };
-    v.addEventListener('loadedmetadata', finish);
-    v.addEventListener('durationchange', finish);
-    v.addEventListener('playing', finish);
+    v.addEventListener('loadedmetadata', finish, { once: true });
+    v.addEventListener('durationchange', finish, { once: true });
+    v.addEventListener('playing', finish, { once: true });
     finish();
   }
 
@@ -294,19 +405,20 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /*  DOM — объединённые селекторы и ленивые проверки                    */
+  /*  DOM                                                               */
   /* ------------------------------------------------------------------ */
 
   var OVERLAY_SELECTORS = ['.ad-preroll', '.ad-video-block', '.player-advert'];
 
+  // Убраны слишком общие селекторы ([id*="banner"], [class*="banner"], iframe[src*="yandex"])
+  // оставлены только явно рекламные
   var STATIC_SELECTORS = [
     '.ad-countdown', '.ad-server', '.ad-card', '.ad-watched',
     '.ad-offer', '.ad-extend', '.ad-premiere', '.ad-bot',
     '.ad-banner', '.player-advert',
     '.cub-premium-banner', '.cub-ad', '.cub-subscribe',
     '[class*="cub"][class*="premium"]', '[class*="cub"][class*="ad"]',
-    '[id*="banner"]', '[class*="banner"]',
-    'iframe[src*="yandex"]', 'iframe[src*="adfox"]',
+    'iframe[src*="yandex.ru/adfox"]',
     'iframe[src*="doubleclick.net"]', 'iframe[src*="googlesyndication.com"]',
     'iframe[src*="googleads.g.doubleclick.net"]',
     'script[src*="imasdk.googleapis.com/js/sdkloader/ima3.js"]'
@@ -316,7 +428,7 @@
     '.cub-premium-banner', '.cub-ad', '.cub-subscribe',
     '[class*="cub"][class*="premium"]', '[class*="cub"][class*="ad"]',
     '.ad-banner', '.player-advert',
-    'iframe[src*="yandex"]', 'iframe[src*="adfox"]',
+    'iframe[src*="yandex.ru/adfox"]',
     'iframe[src*="doubleclick.net"]', 'iframe[src*="googlesyndication.com"]',
     'iframe[src*="googleads.g.doubleclick.net"]'
   ];
@@ -411,28 +523,35 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /*  Плеер: умная подмена iptv (кэш isAdStack)                          */
+  /*  Плеер                                                              */
   /* ------------------------------------------------------------------ */
 
-  function sanitizeAdFields(data) {
+  function sanitizeAdFields(data, seen) {
     if (!data || typeof data !== 'object') return data;
+    seen = seen || [];
+    if (seen.indexOf(data) !== -1) return data;
+    seen.push(data);
     Object.keys(data).forEach(function (key) {
       if (/^vast(?:_|$)/i.test(key) || /^ad_(?:url|tag|region|screen|platform)/i.test(key)) {
         try { delete data[key]; } catch (e) { data[key] = ''; }
       }
     });
-    if (Array.isArray(data.playlist)) data.playlist.forEach(sanitizeAdFields);
+    if (Array.isArray(data.playlist)) {
+      data.playlist.forEach(function (item) { sanitizeAdFields(item, seen); });
+    }
     return data;
   }
 
   var adStackCache = { time: 0, value: false };
+  // Убрано 'ad_' (даёт ложные срабатывания на load_data/read_data/header_data)
+  var AD_STACK_RE = /getMediaType|canShow|Preroll|Banner|Vast|IMA|advert/i;
   function isAdStack() {
     var now = Date.now();
     if (now - adStackCache.time < 1000) return adStackCache.value;
     var val = false;
     try {
       var stack = String((new Error()).stack || '');
-      val = /getMediaType|canShow|Preroll|Banner|Vast|IMA|advert|ad_/i.test(stack);
+      val = AD_STACK_RE.test(stack);
     } catch (e) {}
     adStackCache = { time: now, value: val };
     return val;
@@ -449,7 +568,8 @@
         configurable: true, enumerable: true,
         get: function () {
           state.reads += 1;
-          if (isAdStack() || state.reads === 1) return true;
+          if (state.reads === 1) return true;
+          if (isAdStack()) return true;
           return state.value;
         },
         set: function (value) { state.value = !!value; }
@@ -517,7 +637,8 @@
 
   function replaceAccountObject(account) {
     if (account.__lmx_clean_proxy) return account;
-    var copy = {};
+    // Сохраняем прототип и цепочку прототипов
+    var copy = Object.create(Object.getPrototypeOf(account));
     Object.keys(account).forEach(function (key) { copy[key] = account[key]; });
     Object.getOwnPropertyNames(account).forEach(function (key) {
       if (key === 'hasPremium') return;
@@ -566,7 +687,13 @@
       if (name === 'developer_nopremium') return false;
       var value = originalGet.apply(this, arguments);
       if (name === 'account_user') {
-        value = forceUserPremium(value && typeof value === 'object' ? value : {});
+        // Не подменяем null/undefined — иначе ломается logout
+        if (value && typeof value === 'object') {
+          // Клон, чтобы не мутировать кэш Storage
+          var clone = {};
+          Object.keys(value).forEach(function (k) { clone[k] = value[k]; });
+          value = forceUserPremium(clone);
+        }
       }
       return value;
     };
@@ -576,9 +703,14 @@
   function patchPlayer() {
     if (patched.player || !window.Lampa || !Lampa.Player) return;
     if (Lampa.Player.listener && Lampa.Player.listener.follow) {
-      Lampa.Player.listener.follow('create,start,ready', function (event) {
-        if (event && event.data) markPlayerData(event.data);
-        if (Lampa.Player.playdata) markPlayerData(Lampa.Player.playdata());
+      // follow в Lampa принимает одно имя события — регистрируем по одному
+      ['create', 'start', 'ready'].forEach(function (name) {
+        try {
+          Lampa.Player.listener.follow(name, function (event) {
+            if (event && event.data) markPlayerData(event.data);
+            if (Lampa.Player.playdata) markPlayerData(Lampa.Player.playdata());
+          });
+        } catch (e) {}
       });
     }
     ['play', 'iptv'].forEach(function (name) {
@@ -618,7 +750,7 @@
           var n = added[i];
           if (n.nodeType !== 1) continue;
           if (n.tagName === 'VIDEO') { killVideoInNode(n); hasAd = true; }
-          else if (n.tagName === 'IFRAME' || n.tagName === 'SCRIPT') {
+          else if (n.tagName === 'IMG' || n.tagName === 'IFRAME' || n.tagName === 'SCRIPT') {
             if (isAdUrl(n.src)) {
               try { n.parentNode.removeChild(n); } catch (e) {}
               hasAd = true;
@@ -627,7 +759,7 @@
             if (n.querySelectorAll) {
               var vids = n.querySelectorAll('video');
               if (vids.length) { killVideoInNode(n); hasAd = true; }
-              var ifr = n.querySelectorAll('iframe,script');
+              var ifr = n.querySelectorAll('img,iframe,script');
               for (var k = 0; k < ifr.length; k++) {
                 if (isAdUrl(ifr[k].src)) {
                   try { ifr[k].parentNode.removeChild(ifr[k]); } catch (e) {}
@@ -654,6 +786,7 @@
     patchXhr();
     patchBeacon();
     patchWebSocket();
+    patchImage();
     patchMedia();
     patchUtils();
     patchIma();
@@ -683,7 +816,13 @@
     log('запущен, v' + VERSION);
   }
 
+  /* Ранняя установка сетевых патчей — до app ready */
   patchFetch();
+  patchXhr();
+  patchJqueryAjax();
+  patchBeacon();
+  patchWebSocket();
+  patchImage();
   patchMedia();
 
   if (window.appready) {
