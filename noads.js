@@ -350,25 +350,36 @@
         }
     }
 
-    var AD_MODULES = ['Preroll', 'Advert', 'Ad', 'Ads', 'AdPreroll', 'VastPreroll'];
+    /* --- Заглушка рекламных модулей по факту наличия методов ---------- */
+
+    var AD_MODULE_RE = /^(preroll|advert|ad|ads|adpreroll|vastpreroll|adfox|cubad)/i;
+    var AD_METHODS = ['show', 'start', 'run', 'init', 'load'];
 
     function patchAdModules() {
         if (!window.Lampa) return;
-        for (var i = 0; i < AD_MODULES.length; i++) {
-            var m = Lampa[AD_MODULES[i]];
-            if (!m || typeof m.show !== 'function' || m.show.__noads) continue;
-            var stub = function () {
-                for (var j = arguments.length - 1; j >= 0; j--) {
-                    if (typeof arguments[j] === 'function') {
-                        try { arguments[j](); } catch (e) { log(e); }
-                        return;
+        var count = 0;
+        for (var name in Lampa) {
+            if (!AD_MODULE_RE.test(name)) continue;
+            var m = Lampa[name];
+            if (!m || typeof m !== 'object') continue;
+            for (var k = 0; k < AD_METHODS.length; k++) {
+                var fn = AD_METHODS[k];
+                if (typeof m[fn] !== 'function' || m[fn].__noads) continue;
+                var stub = function () {
+                    for (var j = arguments.length - 1; j >= 0; j--) {
+                        if (typeof arguments[j] === 'function') {
+                            try { arguments[j](); } catch (e) { log(e); }
+                            return;
+                        }
                     }
-                }
-            };
-            stub.__noads = true;
-            m.show = stub;
-            log('модуль ' + AD_MODULES[i] + '.show заглушён');
+                };
+                stub.__noads = true;
+                m[fn] = stub;
+                count++;
+                log('заглушён Lampa.' + name + '.' + fn);
+            }
         }
+        return count;
     }
 
     function killAdManagers() {
@@ -505,6 +516,48 @@
         }, 50);
     }
 
+    /* --- Ловля рекламного <video> в момент вставки в DOM -------------- */
+
+    var AD_CONTAINER_SEL = '.ad-video-block, .ad-preroll, [class*="ad-preroll"], [class*="ad-video"]';
+
+    function isInAdContainer(el) {
+        try {
+            return !!(el.closest && el.closest(AD_CONTAINER_SEL));
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function watchAdVideos() {
+        if (!window.MutationObserver && !window.WebKitMutationObserver) return;
+        var MO = window.MutationObserver || window.WebKitMutationObserver;
+        var mo = new MO(function (muts) {
+            for (var i = 0; i < muts.length; i++) {
+                var added = muts[i].addedNodes;
+                for (var j = 0; j < added.length; j++) {
+                    var n = added[j];
+                    if (n.nodeType !== 1) continue;
+                    if (n.tagName === 'VIDEO' && isInAdContainer(n)) {
+                        log('найдено рекламное video, глушу');
+                        killVideo(n);
+                    }
+                    if (n.querySelectorAll) {
+                        var vids = n.querySelectorAll('video');
+                        for (var k = 0; k < vids.length; k++) {
+                            if (isInAdContainer(vids[k])) {
+                                log('найдено рекламное video (вложенное), глушу');
+                                killVideo(vids[k]);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        if (document.body) {
+            mo.observe(document.body, { childList: true, subtree: true });
+        }
+    }
+
     function watchDOM() {
         injectCSS();
         scan();
@@ -591,7 +644,13 @@
         try { patchPlayer(); } catch (e) { log(e); }
         try { patchAdModules(); } catch (e) { log(e); }
         try { killAdManagers(); } catch (e) { log(e); }
+        try { watchAdVideos(); } catch (e) { log(e); }
         try { watchDOM(); } catch (e) { log(e); }
+
+        /* Периодический ре-патч: модуль Ad может появиться позже ready */
+        setInterval(function () {
+            try { patchAdModules(); } catch (e) { /* ignore */ }
+        }, 500);
 
         if (window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
             try {
