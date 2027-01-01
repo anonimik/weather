@@ -5,7 +5,7 @@
   window.__lampa_noads_loaded = true;
 
   var NAME = 'NoAds+LMX';
-  var VERSION = '3.2.2';
+  var VERSION = '3.2.1';
   var TAG = '[NoAds]';
   var COMPONENT = 'noads_lmx';
   var started = false;
@@ -245,6 +245,7 @@
     } catch (e) {}
     if (nativeWS && nativeWS.prototype) {
       try { Object.setPrototypeOf(fake, nativeWS.prototype); } catch (e) {}
+      // после setPrototypeOf снова нужен addEventListener (WebSocket.prototype не наследует EventTarget в некоторых движках)
       if (typeof fake.addEventListener !== 'function') {
         try {
           Object.defineProperty(fake, 'addEventListener', { value: function () {}, configurable: true, writable: true });
@@ -485,7 +486,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /*  Плеер — без паузы: isAdStack один раз при входе в play()           */
+  /*  Плеер                                                              */
   /* ------------------------------------------------------------------ */
 
   function sanitizeAdFields(data) {
@@ -502,11 +503,11 @@
   var adStackCache = { time: 0, value: false };
   function isAdStack() {
     var now = Date.now();
-    if (now - adStackCache.time < 5000) return adStackCache.value;
+    if (now - adStackCache.time < 1000) return adStackCache.value;
     var val = false;
     try {
       var stack = String((new Error()).stack || '');
-      val = /getMediaType|canShow|Preroll|Banner|Vast|IMA|advert/i.test(stack);
+      val = /getMediaType|canShow|Preroll|Banner|Vast|IMA|advert|ad_/i.test(stack);
     } catch (e) {}
     adStackCache = { time: now, value: val };
     return val;
@@ -516,10 +517,6 @@
     if (!data || typeof data !== 'object') return data;
     sanitizeAdFields(data);
     if (data.__lmx_clean_marked || data.iptv === true) return data;
-
-    var wasAdStack = false;
-    try { wasAdStack = isAdStack(); } catch (e) {}
-
     try {
       var state = { value: !!data.iptv, reads: 0 };
       Object.defineProperty(data, '__lmx_clean_marked', { value: true, configurable: true });
@@ -527,8 +524,7 @@
         configurable: true, enumerable: true,
         get: function () {
           state.reads += 1;
-          if (state.reads === 1) return true;
-          if (wasAdStack) return true;
+          if (isAdStack() || state.reads === 1) return true;
           return state.value;
         },
         set: function (value) { state.value = !!value; }
@@ -655,25 +651,21 @@
   function patchPlayer() {
     if (patched.player || !window.Lampa || !Lampa.Player) return;
     if (Lampa.Player.listener && Lampa.Player.listener.follow) {
-      ['create', 'start', 'ready'].forEach(function (name) {
-        try {
-          Lampa.Player.listener.follow(name, function (event) {
-            if (event && event.data) markPlayerData(event.data);
-            if (Lampa.Player.playdata) markPlayerData(Lampa.Player.playdata());
-          });
-        } catch (e) {}
+      Lampa.Player.listener.follow('create,start,ready', function (event) {
+        if (event && event.data) markPlayerData(event.data);
+        if (Lampa.Player.playdata) markPlayerData(Lampa.Player.playdata());
       });
     }
-    if (typeof Lampa.Player.play === 'function' && !Lampa.Player.play.__noads) {
-      var originalPlay = Lampa.Player.play;
-      Lampa.Player.play = function (data) {
-        try { cleanItem(data); } catch (e) {}
+    ['play', 'iptv'].forEach(function (name) {
+      if (typeof Lampa.Player[name] !== 'function') return;
+      var original = Lampa.Player[name];
+      Lampa.Player[name] = function (data) {
         markPlayerData(data);
+        try { cleanItem(data); } catch (e) {}
         stats.players++;
-        return originalPlay.apply(this, arguments);
+        return original.apply(this, arguments);
       };
-      Lampa.Player.play.__noads = true;
-    }
+    });
     patched.player = true;
   }
 
