@@ -1,11 +1,13 @@
 /*!
- * RatingSwap — плагин для Lampa, заменяющий рейтинг TMDB на рейтинг Кинопоиска (и IMDb).
- * Версия: 1.0.0
+ * RatingSwap — плагин для Lampa, добавляющий рейтинг Кинопоиска (и IMDb)
+ * рядом с рейтингом TMDB.
+ * Версия: 1.1.0
  *
  * Что делает:
- *   1. При открытии карточки фильма (событие 'full') ищет фильм в API Кинопоиска.
- *   2. Подменяет рейтинг TMDB на рейтинг Кинопоиска (и IMDb, если доступен).
- *   3. Кэширует результаты в localStorage на 24 часа, чтобы не дёргать API.
+ *   1. Слушает событие 'full' (открытие карточки фильма).
+ *   2. Ищет фильм в API Кинопоиска по названию и году.
+ *   3. Добавляет бейдж «KP» (и «IMDb») рядом с рейтингом TMDB, НЕ скрывая TMDB.
+ *   4. Кэширует результаты в localStorage на 24 часа.
  *
  * Установка: Настройки → Расширения → Добавить плагин → URL этого файла.
  */
@@ -15,7 +17,7 @@
     if (window.__ratingswap_loaded) return;
     window.__ratingswap_loaded = true;
 
-    var VERSION = '1.0.0';
+    var VERSION = '1.1.0';
     var TAG = '[RatingSwap]';
 
     function log() {
@@ -45,6 +47,7 @@
 
     var ENABLED = readBool('ratingswap_enabled', true);
     var SHOW_IMDB = readBool('ratingswap_show_imdb', true);
+    var SHOW_KP = readBool('ratingswap_show_kp', true);
 
     if (!ENABLED) {
         log('выключен в настройках, v' + VERSION);
@@ -55,12 +58,11 @@
     /*  API Кинопоиска (kinopoiskapiunofficial.tech)                       */
     /* ------------------------------------------------------------------ */
 
-    // Публичный ключ, который используется в rating.js от nb557 [citation:3]
     var KP_API_KEY = 'e3b0c442-98fc-1c14-9afb-4c4c6c6c6c6c';
     var KP_API_BASE = 'https://kinopoiskapiunofficial.tech/api/v2.2/films';
 
     var CACHE_KEY = 'ratingswap_cache';
-    var CACHE_TTL = 24 * 60 * 60 * 1000; // 24 часа
+    var CACHE_TTL = 24 * 60 * 60 * 1000;
 
     function getCache() {
         try {
@@ -75,23 +77,17 @@
                 }
             }
             return cleaned;
-        } catch (e) {
-            return {};
-        }
+        } catch (e) { return {}; }
     }
 
     function setCache(key, value) {
         try {
             var cache = getCache();
             cache[key] = { value: value, ts: Date.now() };
-            // Ограничиваем размер кэша
             var keys = Object.keys(cache);
             if (keys.length > 300) {
-                // Удаляем самые старые
                 keys.sort(function (a, b) { return cache[a].ts - cache[b].ts; });
-                for (var i = 0; i < keys.length - 200; i++) {
-                    delete cache[keys[i]];
-                }
+                for (var i = 0; i < keys.length - 200; i++) delete cache[keys[i]];
             }
             localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
         } catch (e) {}
@@ -107,9 +103,7 @@
 
         var query = encodeURIComponent(title || '');
         var url = KP_API_BASE + '?keyword=' + query + '&page=1&limit=1';
-        if (year) {
-            url += '&yearFrom=' + year + '&yearTo=' + year;
-        }
+        if (year) url += '&yearFrom=' + year + '&yearTo=' + year;
 
         var xhr = new XMLHttpRequest();
         xhr.open('GET', url, true);
@@ -124,8 +118,7 @@
                         var film = items[0];
                         var result = {
                             kp: film.rating && film.rating.kp ? film.rating.kp : null,
-                            imdb: film.rating && film.rating.imdb ? film.rating.imdb : null,
-                            votes: film.rating && film.rating.kp ? film.rating.kp : null
+                            imdb: film.rating && film.rating.imdb ? film.rating.imdb : null
                         };
                         setCache(cacheKey, result);
                         callback(result);
@@ -135,52 +128,50 @@
             }
             callback(null);
         };
-        xhr.onerror = function () { callback(null); };
-        xhr.ontimeout = function () { callback(null); };
+        xhr.onerror = xhr.ontimeout = function () { callback(null); };
         xhr.send();
     }
 
     /* ------------------------------------------------------------------ */
-    /*  Подмена рейтинга в DOM                                             */
+    /*  Добавление бейджей рядом с TMDB                                    */
     /* ------------------------------------------------------------------ */
 
-    function replaceRatingInCard(card, kpRating, imdbRating) {
-        if (!card || !kpRating) return;
+    function addBadges(card, kp, imdb) {
+        if (!card) return;
 
-        // Ищем элемент с рейтингом TMDB
-        var rateEl = card.querySelector('.rate--tmdb, .rate--kp, .info__rate');
-        if (!rateEl) {
-            // Пробуем найти любой элемент с классом rate
-            rateEl = card.querySelector('[class*="rate"]');
+        // Ищем блок с рейтингом TMDB — Lampa обычно использует .rate--tmdb
+        var tmdb = card.querySelector('.rate--tmdb');
+        if (!tmdb) {
+            // fallback: ищем любой элемент с классом rate
+            tmdb = card.querySelector('[class*="rate"]');
         }
-        if (!rateEl) return;
+        if (!tmdb) return;
 
-        // Создаём/обновляем бейдж Кинопоиска
-        var kpBadge = rateEl.querySelector('.ratingswap-kp');
-        if (!kpBadge) {
-            kpBadge = document.createElement('span');
+        // Уже добавлено?
+        if (tmdb.parentNode.querySelector('.ratingswap-kp')) return;
+
+        var wrapper = tmdb.parentNode;
+
+        if (SHOW_KP && kp) {
+            var kpBadge = document.createElement('span');
             kpBadge.className = 'ratingswap-kp';
-            kpBadge.style.cssText = 'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;background:#ff6600;color:#fff;font-size:0.85em;font-weight:bold;';
-            rateEl.appendChild(kpBadge);
-        }
-        kpBadge.textContent = 'KP ' + kpRating.toFixed(1);
-
-        // Скрываем оригинальный рейтинг TMDB
-        var tmdbEl = rateEl.querySelector('.rate--tmdb');
-        if (tmdbEl) {
-            tmdbEl.style.display = 'none';
+            kpBadge.style.cssText =
+                'display:inline-flex;align-items:center;margin-left:6px;padding:2px 8px;' +
+                'border-radius:6px;background:#ff6600;color:#fff;font-size:0.9em;font-weight:bold;' +
+                'line-height:1.2;vertical-align:middle;';
+            kpBadge.textContent = 'KP ' + kp.toFixed(1);
+            wrapper.insertBefore(kpBadge, tmdb.nextSibling);
         }
 
-        // Добавляем IMDb, если есть
-        if (SHOW_IMDB && imdbRating) {
-            var imdbBadge = rateEl.querySelector('.ratingswap-imdb');
-            if (!imdbBadge) {
-                imdbBadge = document.createElement('span');
-                imdbBadge.className = 'ratingswap-imdb';
-                imdbBadge.style.cssText = 'display:inline-block;margin-left:4px;padding:1px 6px;border-radius:4px;background:#f5c518;color:#000;font-size:0.85em;font-weight:bold;';
-                rateEl.appendChild(imdbBadge);
-            }
-            imdbBadge.textContent = 'IMDb ' + imdbRating.toFixed(1);
+        if (SHOW_IMDB && imdb) {
+            var imdbBadge = document.createElement('span');
+            imdbBadge.className = 'ratingswap-imdb';
+            imdbBadge.style.cssText =
+                'display:inline-flex;align-items:center;margin-left:4px;padding:2px 8px;' +
+                'border-radius:6px;background:#f5c518;color:#000;font-size:0.9em;font-weight:bold;' +
+                'line-height:1.2;vertical-align:middle;';
+            imdbBadge.textContent = 'IMDb ' + imdb.toFixed(1);
+            wrapper.insertBefore(imdbBadge, tmdb.nextSibling);
         }
     }
 
@@ -193,21 +184,16 @@
         var card = e.body || document.querySelector('.full');
         if (!card) return;
 
-        // Получаем данные фильма из события
         var data = e.data || {};
         var title = data.title || data.name || data.original_title || '';
         var year = data.year || data.release_date || '';
-        if (year && typeof year === 'string') {
-            year = parseInt(year.slice(0, 4), 10);
-        }
-
+        if (year && typeof year === 'string') year = parseInt(year.slice(0, 4), 10);
         if (!title) return;
 
-        // Ищем рейтинг в API
         searchKinopoisk(title, year, function (result) {
-            if (result && result.kp) {
-                replaceRatingInCard(card, result.kp, result.imdb);
-                log('рейтинг заменён:', title, 'KP:', result.kp, 'IMDb:', result.imdb);
+            if (result && (result.kp || result.imdb)) {
+                addBadges(card, result.kp, result.imdb);
+                log('бейджи добавлены:', title, 'KP:', result.kp, 'IMDb:', result.imdb);
             }
         });
     }
@@ -223,14 +209,12 @@
         } else {
             log('Lampa.Listener не доступен');
         }
-
         log('запущен, v' + VERSION);
     }
 
     function onReady(fn) {
-        if (window.appready) {
-            fn();
-        } else if (window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
+        if (window.appready) fn();
+        else if (window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
             Lampa.Listener.follow('app', function (e) {
                 if (e.type === 'ready') fn();
             });
